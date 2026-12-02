@@ -250,3 +250,4 @@ En este texto realizamos un seguimiento del uso que le hemos dado a la IA para l
         Y una última cuestión importante para tu práctica: al hacer `fork()`, los dos procesos hijos heredan el descriptor de la cola que abrió el padre. Por eso ambos pueden utilizar `cola_mostrador_deposito` sin tener que volver a ejecutar `mq_open()`.
 
     }}
+4. Mejora de los nombres de variables y funciones de la parte de señales para que el código se entienda mejor.
