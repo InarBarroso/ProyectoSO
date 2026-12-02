@@ -1,4 +1,3 @@
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -19,7 +18,28 @@ pid_t pid_mostrador, pid_deposito;
 //creamos semaforos para sincronizar los hilos
 sem_t  sem_extraccion, sem_registro;
 
+// SEÑALES
+void tratamiento_aviso(int sig) {
+    printf("[Proceso Mostrador] Ejemplar listo. Entregándolo al usuario...\n");
+    signal(sig, tratamiento_aviso);
+}
 
+void fin_mostrador(int sig) {
+    printf("[Proceso Mostrador] Recibida la señal %d. Termino.\n", sig);
+    exit(0);
+}
+
+void fin_deposito(int sig) {
+    printf("[Proceso Depósito] Recibida la señal %d. Termino.\n", sig);
+    sem_destroy(&sem_extraccion);
+    sem_destroy(&sem_registro);
+    exit(0);
+}
+
+void fin_padre(int sig) {
+    printf("[Proceso Padre] Recibida la señal %d. Espero a mis hijos...\n", sig);
+    signal(sig, fin_padre);
+}
 int tiempo_aleatorio(int min, int max) {
     return rand() % (max - min + 1) + min;
 }
@@ -79,10 +99,22 @@ int main(int argc, char* argv[]) {
         pid_deposito = fork();
         if (pid_deposito != 0) {
             /* Proceso padre */
+            signal(SIGINT, fin_padre);
 
             printf("[Proceso Padre] Esperando a que terminen mis hijos...\n");
 
+            // Esperar a los dos hijos, terminen en el orden que terminen
+            bool mostrador_terminado = false, deposito_terminado = false;
+            int estado;
+            pid_t pid_terminado;
 
+            while (!mostrador_terminado || !deposito_terminado) {
+                pid_terminado = wait(&estado);
+                if (pid_terminado == pid_mostrador)
+                    mostrador_terminado = true;
+                else if (pid_terminado == pid_deposito)
+                    deposito_terminado = true;
+            }
 
             //Eliminamos la cola cuando el proceso padre ha terminado
             mq_close(cola_mostrador_deposito);
@@ -90,6 +122,7 @@ int main(int argc, char* argv[]) {
             printf("[Proceso Padre] Ejecución finalizada.\n");
         } else {
             /* Proceso Depósito */
+            signal(SIGINT, fin_deposito);
             printf("[Proceso Depósito] Comienzo mi ejecución...\n");
             
             
@@ -128,7 +161,8 @@ int main(int argc, char* argv[]) {
                 pthread_join(tid_busqueda, NULL);
                 pthread_join(tid_extraccion, NULL);
                 pthread_join(tid_registro, NULL);
-            
+                kill(pid_mostrador, SIGUSR1);
+
             
             }
 
@@ -137,6 +171,8 @@ int main(int argc, char* argv[]) {
         }
     } else {
         /* Proceso Mostrador */
+        signal(SIGINT, fin_mostrador);
+        signal(SIGUSR1, tratamiento_aviso);
         printf("[Proceso Mostrador] Comienzo mi ejecución...\n");
         int num_solicitud = 0;
 
