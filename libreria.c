@@ -94,14 +94,14 @@ int main(int argc, char* argv[]) {
             pthread_attr_t attr_registro;
 
             //Inicializamos los atributos de default de los hilos
-            pthread_attr_init(&attr_busqueda);
-            pthread_attr_init(&attr_extraccion);
-            pthread_attr_init(&attr_registro);
+            // pthread_attr_init(&attr_busqueda);
+            // pthread_attr_init(&attr_extraccion);
+            // pthread_attr_init(&attr_registro);
 
             //Inicializamos los hilos
-            pthread_create(&tid_busqueda, &attr_busqueda, busqueda, argv[1]);
-            pthread_create(&tid_extraccion, &attr_extraccion, extraccion, argv[1]);
-            pthread_create(&tid_registro, &attr_registro, registro, argv[1]);
+            pthread_create(&tid_busqueda, NULL, busqueda, buff);
+            pthread_create(&tid_extraccion, NULL, extraccion, buff);
+            pthread_create(&tid_registro, NULL, registro, buff);
 
             //Esperar a que terminen los hilos, DUDA ¿Hay que esperar en paralelo?
 
