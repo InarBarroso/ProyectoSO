@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 
 #define COLA "/cola_mostrador_deposito"
+#define TAM_TEXTO 256
 
 pid_t pid_mostrador, pid_deposito;
 
@@ -54,6 +55,8 @@ void* busqueda(void* arg) {
     // Señal para que el hilo de extracción comience
     sem_post(&sem_extraccion); 
 
+    return NULL;
+
 }
 
 void* extraccion(void* arg) {
@@ -67,6 +70,8 @@ void* extraccion(void* arg) {
     // Señal para que el hilo de registro comience
 
     sem_post(&sem_registro);
+
+    return NULL;
 }
 
 void* registro(void* arg) {
@@ -79,19 +84,28 @@ void* registro(void* arg) {
     sleep(tiempo_aleatorio(1, 2));
     printf("[Hilo Registro] Préstamo del ejemplar %s registrado. Notificando al mostrador...\n", (char *)arg);
 
+    return NULL;
 }
 
 int main(int argc, char* argv[]) {
 
-
+    if (argc < 2 || strlen(argv[1]) >= TAM_TEXTO) {
+    printf("Introduce un nombre de ejemplar válido.\n");
+    exit(1);
+}
 
     // Creacion de la cola para que se comunique mostrador con deposito
     struct mq_attr attr;
     attr.mq_flags = 0;
     attr.mq_maxmsg = 10;
-    attr.mq_msgsize = sizeof(int);
+    attr.mq_msgsize = TAM_TEXTO;
     attr.mq_curmsgs = 0;
     mqd_t cola_mostrador_deposito = mq_open(COLA, O_RDWR | O_CREAT, 0666, &attr);
+
+    if (cola_mostrador_deposito == (mqd_t)-1) {
+        perror("mq_open");
+        exit(1);
+    }
 
     pid_mostrador = fork();
 
@@ -125,15 +139,22 @@ int main(int argc, char* argv[]) {
             signal(SIGINT, fin_deposito);
             printf("[Proceso Depósito] Comienzo mi ejecución...\n");
             
+            //inicializamos semaforos para sincronizar los hilos
+                sem_init(&sem_extraccion, 0, 0);
+                sem_init(&sem_registro, 0, 0);
             
             while(1) {
             //Recibir mensaje desde la cola
-                int buff;
-                ssize_t mensajeRecibido = mq_receive(cola_mostrador_deposito,&buff, sizeof(buff), NULL);
+                char buff[TAM_TEXTO + 1];
+                ssize_t mensajeRecibido = mq_receive(cola_mostrador_deposito,buff, TAM_TEXTO, NULL);
                 
-                //inicializamos semaforos para sincronizar los hilos
-                sem_init(&sem_extraccion, 0, 0);
-                sem_init(&sem_registro, 0, 0);
+                if (mensajeRecibido == -1) {
+                    perror("mq_receive");
+                    continue;
+                }
+
+                buff[mensajeRecibido] = '\0'; // Aseguramos que el string esté terminado en null
+
 
                 //Creacion de los 3 hilos
                 //Variables que almacenaran los ID de los hilos
@@ -142,19 +163,19 @@ int main(int argc, char* argv[]) {
                 pthread_t tid_registro;
 
                 //Variables que almacenaran los atributos de los hilos
-                pthread_attr_t attr_busqueda;
-                pthread_attr_t attr_extraccion;
-                pthread_attr_t attr_registro;
+                // pthread_attr_t attr_busqueda;
+                // pthread_attr_t attr_extraccion;
+                // pthread_attr_t attr_registro;
 
                 //Inicializamos los atributos de default de los hilos
-                pthread_attr_init(&attr_busqueda);
-                pthread_attr_init(&attr_extraccion);
-                pthread_attr_init(&attr_registro);
+                // pthread_attr_init(&attr_busqueda);
+                // pthread_attr_init(&attr_extraccion);
+                // pthread_attr_init(&attr_registro);
 
                 //Inicializamos los hilos
-                pthread_create(&tid_busqueda, &attr_busqueda, busqueda, argv[1]);
-                pthread_create(&tid_extraccion, &attr_extraccion, extraccion, argv[1]);
-                pthread_create(&tid_registro, &attr_registro, registro, argv[1]);
+                pthread_create(&tid_busqueda, NULL, busqueda, buff);
+                pthread_create(&tid_extraccion, NULL, extraccion, buff);
+                pthread_create(&tid_registro, NULL, registro, buff);
 
                 //Esperar a que terminen los hilos, DUDA ¿Hay que esperar en paralelo?
 
@@ -163,42 +184,10 @@ int main(int argc, char* argv[]) {
                 pthread_join(tid_registro, NULL);
                 kill(pid_mostrador, SIGUSR1);
 
-            
-<<<<<<< HEAD
-            //Creacion de los 3 hilos
-            //Variables que almacenaran los ID de los hilos
-            pthread_t tid_busqueda;
-            pthread_t tid_extraccion;
-            pthread_t tid_registro;
-
-            //Variables que almacenaran los atributos de los hilos
-            pthread_attr_t attr_busqueda;
-            pthread_attr_t attr_extraccion;
-            pthread_attr_t attr_registro;
-
-            //Inicializamos los atributos de default de los hilos
-            // pthread_attr_init(&attr_busqueda);
-            // pthread_attr_init(&attr_extraccion);
-            // pthread_attr_init(&attr_registro);
-
-            //Inicializamos los hilos
-            pthread_create(&tid_busqueda, NULL, busqueda, buff);
-            pthread_create(&tid_extraccion, NULL, extraccion, buff);
-            pthread_create(&tid_registro, NULL, registro, buff);
-
-            //Esperar a que terminen los hilos, DUDA ¿Hay que esperar en paralelo?
-
-            pthread_join(tid_busqueda, NULL);
-            pthread_join(tid_extraccion, NULL);
-            pthread_join(tid_registro, NULL);
-        
-        
-=======
->>>>>>> 526397209310315eb233cd159159a9b32a7dd5c7
             }
 
             //Cerramos la cola cuando termine el proceso
-            mq_close(cola_mostrador_deposito);
+            mq_close(cola_mostrador_deposito); 
         }
     } else {
         /* Proceso Mostrador */
@@ -212,7 +201,7 @@ int main(int argc, char* argv[]) {
             sleep(tiempo_aleatorio(3, 8));
             printf("[Proceso Mostrador] Recibida solicitud de préstamo nº %d. Enviando al depósito...\n", num_solicitud);
             // Enviar solicitud al depósito mediante cola
-            if (mq_send(cola_mostrador_deposito, (const char *)&num_solicitud, sizeof(num_solicitud),0) == -1) {
+            if (mq_send(cola_mostrador_deposito, argv[1], strlen(argv[1])+1,0) == -1) {
                 perror("mq_send"); //si da error
             }
             else{
@@ -221,10 +210,10 @@ int main(int argc, char* argv[]) {
 
             num_solicitud++;
             
-            //Cerramos la cola cuando termine el proceso
-            mq_close(cola_mostrador_deposito);
 
         }
+        //Cerramos la cola cuando termine el proceso
+        mq_close(cola_mostrador_deposito); 
     }
 
     exit(0);
