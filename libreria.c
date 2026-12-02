@@ -18,6 +18,8 @@ pid_t pid_mostrador, pid_deposito;
 
 //creamos semaforos para sincronizar los hilos
 sem_t  sem_extraccion, sem_registro;
+//semaforo para que el hilo Registro avise de que el prestamo esta registrado
+sem_t  sem_notificacion;
 
 // SEÑALES
 void tratamiento_aviso(int sig) {
@@ -34,6 +36,7 @@ void fin_deposito(int sig) {
     printf("[Proceso Depósito] Recibida la señal %d. Termino.\n", sig);
     sem_destroy(&sem_extraccion);
     sem_destroy(&sem_registro);
+    sem_destroy(&sem_notificacion);
     exit(0);
 }
 
@@ -83,6 +86,9 @@ void* registro(void* arg) {
     printf("[Hilo Registro] Registrando préstamo del ejemplar %s...\n", (char *)arg);
     sleep(tiempo_aleatorio(1, 2));
     printf("[Hilo Registro] Préstamo del ejemplar %s registrado. Notificando al mostrador...\n", (char *)arg);
+
+    // Señal para avisar de que el prestamo esta registrado
+    sem_post(&sem_notificacion);
 
     return NULL;
 }
@@ -142,6 +148,7 @@ int main(int argc, char* argv[]) {
             //inicializamos semaforos para sincronizar los hilos
                 sem_init(&sem_extraccion, 0, 0);
                 sem_init(&sem_registro, 0, 0);
+                sem_init(&sem_notificacion, 0, 0);
             
             while(1) {
             //Recibir mensaje desde la cola
@@ -182,6 +189,9 @@ int main(int argc, char* argv[]) {
                 pthread_join(tid_busqueda, NULL);
                 pthread_join(tid_extraccion, NULL);
                 pthread_join(tid_registro, NULL);
+
+                // Esperamos a que el hilo Registro notifique y avisamos al mostrador
+                sem_wait(&sem_notificacion);
                 kill(pid_mostrador, SIGUSR1);
 
             }
