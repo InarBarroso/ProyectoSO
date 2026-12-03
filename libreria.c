@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/shm.h>
 #include <sys/mman.h>
+#include <errno.h>
 
 #define COLA "/cola_mostrador_deposito"
 #define TAM_TEXTO 256
@@ -18,8 +19,9 @@ pid_t pid_mostrador, pid_deposito;
 
 //creamos semaforos para sincronizar los hilos
 sem_t  sem_extraccion, sem_registro;
-//semaforo para que el hilo Registro avise de que el prestamo esta registrado
-sem_t  sem_notificacion;
+//semaforo entre procesos en memoria compartida: el hilo Registro (Deposito)
+//avisa al Mostrador de que el prestamo esta registrado
+sem_t  *sem_notificacion;
 
 // SEÑALES
 void tratamiento_aviso(int sig) {
@@ -36,7 +38,6 @@ void fin_deposito(int sig) {
     printf("[Proceso Depósito] Recibida la señal %d. Termino.\n", sig);
     sem_destroy(&sem_extraccion);
     sem_destroy(&sem_registro);
-    sem_destroy(&sem_notificacion);
     exit(0);
 }
 
@@ -88,7 +89,7 @@ void* registro(void* arg) {
     printf("[Hilo Registro] Préstamo del ejemplar %s registrado. Notificando al mostrador...\n", (char *)arg);
 
     // Señal para avisar de que el prestamo esta registrado
-    sem_post(&sem_notificacion);
+    sem_post(sem_notificacion);
 
     return NULL;
 }
@@ -112,6 +113,17 @@ int main(int argc, char* argv[]) {
         perror("mq_open");
         exit(1);
     }
+
+    // Creacion del semaforo en memoria compartida (antes del fork para que
+    // Mostrador y Deposito usen el mismo semaforo)
+    sem_notificacion = mmap(NULL, sizeof(sem_t), PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sem_notificacion == MAP_FAILED) {
+        perror("mmap");
+        exit(1);
+    }
+    // pshared = 1 -> compartido entre procesos; valor inicial 0
+    sem_init(sem_notificacion, 1, 0);
 
     pid_mostrador = fork();
 
@@ -139,6 +151,10 @@ int main(int argc, char* argv[]) {
             //Eliminamos la cola cuando el proceso padre ha terminado
             mq_close(cola_mostrador_deposito);
             mq_unlink(COLA);
+
+            //Destruimos el semaforo compartido y liberamos la memoria compartida
+            sem_destroy(sem_notificacion);
+            munmap(sem_notificacion, sizeof(sem_t));
             printf("[Proceso Padre] Ejecución finalizada.\n");
         } else {
             /* Proceso Depósito */
@@ -148,7 +164,6 @@ int main(int argc, char* argv[]) {
             //inicializamos semaforos para sincronizar los hilos
                 sem_init(&sem_extraccion, 0, 0);
                 sem_init(&sem_registro, 0, 0);
-                sem_init(&sem_notificacion, 0, 0);
             
             while(1) {
             //Recibir mensaje desde la cola
@@ -190,8 +205,6 @@ int main(int argc, char* argv[]) {
                 pthread_join(tid_extraccion, NULL);
                 pthread_join(tid_registro, NULL);
 
-                // Esperamos a que el hilo Registro notifique y avisamos al mostrador
-                sem_wait(&sem_notificacion);
                 kill(pid_mostrador, SIGUSR1);
 
             }
@@ -215,7 +228,10 @@ int main(int argc, char* argv[]) {
                 perror("mq_send"); //si da error
             }
             else{
-
+                // Esperamos a que el Deposito notifique que el prestamo esta registrado
+                // (si la señal SIGUSR1 interrumpe la espera, volvemos a esperar)
+                while (sem_wait(sem_notificacion) == -1 && errno == EINTR);
+                printf("[Proceso Mostrador] Préstamo nº %d completado.\n", num_solicitud);
             }
 
             num_solicitud++;
