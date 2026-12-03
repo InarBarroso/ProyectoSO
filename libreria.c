@@ -13,6 +13,7 @@
 #include <errno.h>
 
 #define COLA "/cola_mostrador_deposito"
+#define MEMORIA "/memoria_biblioteca"
 #define TAM_TEXTO 256
 
 pid_t pid_mostrador, pid_deposito;
@@ -25,6 +26,13 @@ sem_t  *sem_notificacion;
 
 // SEÑALES
 void tratamiento_aviso(int sig) {
+    //Leemos de la memoria compartida el ejemplar que ha dejado el Deposito
+    int shm_fd = shm_open(MEMORIA, O_RDONLY, 0666);
+    void* ptr = mmap(0, TAM_TEXTO, PROT_READ, MAP_SHARED, shm_fd, 0);
+    printf("[Proceso Mostrador] Ejemplar leído de la memoria compartida: %s\n", (char *)ptr);
+    close(shm_fd);
+    munmap(ptr, TAM_TEXTO);
+
     printf("[Proceso Mostrador] Ejemplar listo. Entregándolo al usuario...\n");
     signal(sig, tratamiento_aviso);
 }
@@ -152,6 +160,9 @@ int main(int argc, char* argv[]) {
             mq_close(cola_mostrador_deposito);
             mq_unlink(COLA);
 
+            //Eliminamos la memoria compartida
+            shm_unlink(MEMORIA);
+
             //Destruimos el semaforo compartido y liberamos la memoria compartida
             sem_destroy(sem_notificacion);
             munmap(sem_notificacion, sizeof(sem_t));
@@ -204,6 +215,14 @@ int main(int argc, char* argv[]) {
                 pthread_join(tid_busqueda, NULL);
                 pthread_join(tid_extraccion, NULL);
                 pthread_join(tid_registro, NULL);
+
+                //Escribimos en la memoria compartida el ejemplar que se ha prestado
+                int shm_fd = shm_open(MEMORIA, O_CREAT | O_RDWR, 0666);
+                ftruncate(shm_fd, TAM_TEXTO);
+                void* ptr = mmap(0, TAM_TEXTO, PROT_WRITE, MAP_SHARED, shm_fd, 0);
+                sprintf(ptr, "%s", buff);
+                close(shm_fd);
+                munmap(ptr, TAM_TEXTO);
 
                 kill(pid_mostrador, SIGUSR1);
 
