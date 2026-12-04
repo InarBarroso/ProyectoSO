@@ -251,3 +251,86 @@ En este texto realizamos un seguimiento del uso que le hemos dado a la IA para l
 
     }}
 4. Mejora de los nombres de variables y funciones de la parte de señales para que el código se entienda mejor.
+5(5-8 son de memoria comparitda - bida). Consulta sobre qué estándar de memoria compartida utilizar (POSIX con `shm_open` y `mmap` frente a System V con `shmget` y `shmat`) para mantener coherencia con las colas de mensajes y semáforos del proyecto.
+
+6. Resolución de fallo de memoria (`Bus error` / `Segmentation fault`) al escribir en la memoria compartida por no reservar tamaño con `ftruncate()` y duda sobre si abrirla antes o después del `fork()`.
+
+    {{
+        El fallo de segmentación ocurre porque un objeto de memoria compartida POSIX recién creado con `shm_open()` tiene un tamaño inicial de **0 bytes**. Si intentas mapearlo y escribir directamente con `sprintf()`, estás accediendo a una dirección sin espacio asignado.
+
+        ### 1. Dar tamaño al objeto con `ftruncate()`
+        Justo después de crear o abrir la memoria en el proceso Depósito, debes fijar su tamaño en bytes antes de llamar a `mmap()`:
+
+        ```c
+        int shm_fd = shm_open(MEMORIA, O_CREAT | O_RDWR, 0666);
+        ftruncate(shm_fd, TAM_TEXTO);
+        void* ptr = mmap(0, TAM_TEXTO, PROT_WRITE, MAP_SHARED, shm_fd, 0);
+        ```
+
+        ### 2. ¿Abrir antes del `fork()` o dentro de cada proceso?
+        A diferencia de `sem_notificacion` (que se creó con `MAP_ANONYMOUS` antes del `fork()` para que los hijos lo heredasen), aquí estás usando un **objeto de memoria compartida con nombre** (`#define MEMORIA "/memoria_biblioteca"`).
+
+        Eso significa que cualquier proceso puede conectarse a ese mismo bloque usando su nombre:
+        * **Proceso Depósito:** abre con `O_CREAT | O_RDWR`, reserva `TAM_TEXTO`, mapea con `PROT_WRITE | MAP_SHARED`, escribe el ejemplar y libera el descriptor local con `close()` y `munmap()`.
+        * **Proceso Mostrador:** dentro de `tratamiento_aviso()`, abre la memoria ya creada en modo solo lectura (`O_RDONLY`, `PROT_READ | MAP_SHARED`), lee el texto y cierra su mapeo.
+
+        | Función | Qué hace en cada proceso |
+        | :--- | :--- |
+        | `shm_open(MEMORIA, ...)` | Crea o abre el objeto POSIX identificado por `"/memoria_biblioteca"`. |
+        | `ftruncate(shm_fd, TAM_TEXTO)` | Establece el tamaño del segmento en 256 bytes. |
+        | `mmap(..., MAP_SHARED, ...)` | Mapea la memoria en el espacio del proceso haciendo visibles los cambios entre procesos. |
+        | `close()` y `munmap()` | Cierran el acceso en ese proceso concreto **sin borrar** los datos almacenados en el kernel. |
+    }}
+
+7. Validación de que hemos implementado correctamente la memoria compartida: escritura en el Depósito, lectura en el Mostrador y eliminación en el Padre.
+
+    {{
+        He revisado los bloques correspondientes a la memoria compartida y el ciclo de vida completo está bien planteado y sincronizado con el resto del programa.
+
+        ### 1. Identificador de memoria compartida
+        ```c
+        #define MEMORIA "/memoria_biblioteca"
+        ```
+        Correcto. En POSIX el nombre del objeto debe comenzar obligatoriamente por `/`.
+
+        ### 2. Escritura en el proceso Depósito
+        Tu código:
+        ```c
+        int shm_fd = shm_open(MEMORIA, O_CREAT | O_RDWR, 0666);
+        ftruncate(shm_fd, TAM_TEXTO);
+        void* ptr = mmap(0, TAM_TEXTO, PROT_WRITE, MAP_SHARED, shm_fd, 0);
+        sprintf(ptr, "%s", buff);
+        close(shm_fd);
+        munmap(ptr, TAM_TEXTO);
+
+        kill(pid_mostrador, SIGUSR1);
+        ```
+        Está bien resuelto:
+        * Se escribe `buff` en la memoria compartida **antes** de enviar la señal `SIGUSR1` al Mostrador, garantizando que el dato ya está disponible cuando salte el manejador.
+        * Al hacer `close(shm_fd)` y `munmap()` al final de cada iteración del `while(1)`, evitas acumular descriptores o mapeos abiertos en cada préstamo.
+
+        ### 3. Lectura en el proceso Mostrador (`tratamiento_aviso`)
+        Tu código:
+        ```c
+        int shm_fd = shm_open(MEMORIA, O_RDONLY, 0666);
+        void* ptr = mmap(0, TAM_TEXTO, PROT_READ, MAP_SHARED, shm_fd, 0);
+        printf("[Proceso Mostrador] Ejemplar leído de la memoria compartida: %s\n", (char *)ptr);
+        close(shm_fd);
+        munmap(ptr, TAM_TEXTO);
+        ```
+        Correcto. Abres en modo solo lectura (`O_RDONLY` y `PROT_READ`), muestras el nombre del ejemplar recibido y liberas los recursos locales del proceso.
+
+        ### 4. Eliminación del recurso en el proceso Padre
+        Tu código:
+        ```c
+        //Eliminamos la memoria compartida
+        shm_unlink(MEMORIA);
+        ```
+        Ubicado en el sitio adecuado: en el proceso Padre, justo después de esperar con `wait()` a que terminen tanto el Mostrador como el Depósito.
+
+        ### 5. Mejoras opcionales recomendadas
+        * **Cabecera `<fcntl.h>`:** incluir `#include <fcntl.h>` explícitamente para las constantes `O_CREAT`, `O_RDWR` y `O_RDONLY` (y eliminar `#include <sys/shm.h>`, que pertenece a System V).
+        * **Control de errores y seguridad:** comprobar si `shm_fd == -1` o `ptr == MAP_FAILED`, y usar `snprintf((char *)ptr, TAM_TEXTO, "%s", buff)` para evitar desbordamientos de búfer.
+    }}
+
+8. Consulta sobre dónde situar `shm_unlink()` para evitar eliminar la memoria compartida antes de tiempo al detener los procesos hijos con `Ctrl+C` (`SIGINT`).
