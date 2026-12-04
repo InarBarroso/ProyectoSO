@@ -11,7 +11,7 @@
 #include <sys/shm.h>
 #include <sys/mman.h>
 #include <errno.h>
-#include <fcntl.h> // para que funcione O_Creatquie...7
+#include <fcntl.h> // para O_CREAT, O_RDWR, O_RDONLY
 #include <time.h>
 
 #define COLA "/cola_mostrador_deposito"
@@ -22,10 +22,10 @@ pid_t pid_mostrador, pid_deposito;
 
 //creamos semaforos para sincronizar los hilos
 sem_t  sem_extraccion, sem_registro;
-//semaforo entre procesos en memoria compartida: el hilo Registro (Deposito)
-//avisa al Mostrador de que el prestamo esta registrado
 
-//semaforo que usaremos para gestionar el Mutual Exclusion de la memoria compartida
+// Semaforos entre procesos (en memoria compartida):
+//  - mutex_shm: exclusion mutua sobre la memoria compartida (inicial 1)
+//  - aviso: el manejador de SIGUSR1 avisa al Mostrador de que el ejemplar esta listo (inicial 0)
 typedef struct {
     sem_t mutex_shm;   // inicial 1
     sem_t aviso;       // inicial 0
@@ -106,7 +106,7 @@ void* registro(void* arg) {
 
     printf("[Hilo Registro] Registrando préstamo del ejemplar %s...\n", (char *)arg);
     sleep(tiempo_aleatorio(1, 2));
-    printf("[Registro] Préstamo del ejemplar %s registrado. Notificando al mostrador...\n", (char *)arg);
+    printf("[Hilo Registro] Préstamo del ejemplar %s registrado. Notificando al mostrador...\n", (char *)arg);
 
    
 
@@ -115,12 +115,14 @@ void* registro(void* arg) {
 
 int main(int argc, char* argv[]) {
 
-    srand(time(NULL));
+    srand(time(NULL)); // Inicializamos la semilla para la generación de números aleatorios
 
     if (argc < 2 || strlen(argv[1]) >= TAM_TEXTO) {
     printf("Introduce un nombre de ejemplar válido.\n");
     exit(1);
     }
+    mq_unlink(COLA); // Eliminamos la cola si existía previamente
+    shm_unlink(MEMORIA); // Eliminamos la memoria compartida si existía previamente
 
     // Creacion de la cola para que se comunique mostrador con deposito
     struct mq_attr attr;
@@ -135,8 +137,8 @@ int main(int argc, char* argv[]) {
         exit(1);
     }
 
-    // Creacion del semaforo en memoria compartida (antes del fork para que
-    // Moador y Deposito usen el mismo semaforo)str
+    // Creacion de los semaforos en memoria compartida (antes del fork para que
+    // Mostrador y Deposito usen los mismos semaforos)
     sems = mmap(NULL, sizeof(sems_t), PROT_READ | PROT_WRITE,
             MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (sems == MAP_FAILED) {
@@ -146,14 +148,14 @@ int main(int argc, char* argv[]) {
     sem_init(&sems->mutex_shm, 1, 1);
     sem_init(&sems->aviso, 1, 0);
   
-
+    signal(SIGINT, fin_padre);
     pid_mostrador = fork();
 
     if (pid_mostrador != 0) {
         pid_deposito = fork();
         if (pid_deposito != 0) {
             /* Proceso padre */
-            signal(SIGINT, fin_padre);
+            
 
             printf("[Proceso Padre] Esperando a que terminen mis hijos...\n");
 
@@ -210,23 +212,14 @@ int main(int argc, char* argv[]) {
                 pthread_t tid_extraccion;
                 pthread_t tid_registro;
 
-                //Variables que almacenaran los atributos de los hilos
-                // pthread_attr_t attr_busqueda;
-                // pthread_attr_t attr_extraccion;
-                // pthread_attr_t attr_registro;
-
-                //Inicializamos los atributos de default de los hilos
-                // pthread_attr_init(&attr_busqueda);
-                // pthread_attr_init(&attr_extraccion);
-                // pthread_attr_init(&attr_registro);
+               
 
                 //Inicializamos los hilos
                 pthread_create(&tid_busqueda, NULL, busqueda, buff);
                 pthread_create(&tid_extraccion, NULL, extraccion, buff);
                 pthread_create(&tid_registro, NULL, registro, buff);
 
-                //Esperar a que terminen los hilos, DUDA ¿Hay que esperar en paralelo?
-
+                //Esperar a que terminen los tres hilos (el orden de los join no importa, hay que esperar a todos)
                 pthread_join(tid_busqueda, NULL);
                 pthread_join(tid_extraccion, NULL);
                 pthread_join(tid_registro, NULL);
@@ -236,7 +229,7 @@ int main(int argc, char* argv[]) {
                 int shm_fd = shm_open(MEMORIA, O_CREAT | O_RDWR, 0666); // creamos la memoria compartida
                 ftruncate(shm_fd, TAM_TEXTO); // ajustamos el tamaño de la memoria compartida
                 void* ptr = mmap(0, TAM_TEXTO, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0); // mapeamos la memoria compartida
-                sprintf((char *)ptr, TAM_TEXTO, "%s", buff); // escribimos en la memoria compartida
+                snprintf((char *)ptr, TAM_TEXTO, "%s", buff); // escribimos en la memoria compartida
                 close(shm_fd); // cerramos el descriptor de archivo
                 munmap(ptr, TAM_TEXTO); // desmapeamos la memoria compartida
                 sem_post(&sems->mutex_shm); // Salimos de sección crítica
@@ -264,7 +257,7 @@ int main(int argc, char* argv[]) {
                 perror("mq_send"); //si da error
             }
             else{
-                // Esperamos a que el Deposito notifique que el prestamo esta registrado
+                // Esperamos a que el manejador de SIGUSR1 confirme que el ejemplar esta listo                  
                 // (si la señal SIGUSR1 interrumpe la espera, volvemos a esperar)
                 while (sem_wait(&sems->aviso) == -1 && errno == EINTR);
                 printf("[Proceso Mostrador] Préstamo nº %d completado.\n", num_solicitud);
