@@ -117,12 +117,7 @@ int main(int argc, char* argv[]) {
 
     srand(time(NULL)); // Inicializamos la semilla para la generación de números aleatorios
 
-    if (argc < 2 || strlen(argv[1]) >= TAM_TEXTO) {
-    printf("Introduce un nombre de ejemplar válido.\n");
-    exit(1);
-    }
-    mq_unlink(COLA); // Eliminamos la cola si existía previamente
-    shm_unlink(MEMORIA); // Eliminamos la memoria compartida si existía previamente
+
 
     // Creacion de la cola para que se comunique mostrador con deposito
     struct mq_attr attr;
